@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>For Meghna</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Cormorant+Garamond:wght@300;400&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background: #0a020f;
+      font-family: 'Cormorant Garamond', serif;
+    }
+
+    canvas {
+      display: block;
+      position: fixed;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+    }
+
+    /* Bloom / glow layers via CSS blur on a second canvas */
+    #bloom {
+      position: fixed;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+      filter: blur(18px) saturate(1.6);
+      opacity: 0.38;
+      mix-blend-mode: screen;
+    }
+
+    #text-overlay {
+      position: fixed;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 10;
+      /* shift text slightly upward so it sits inside the heart visually */
+      padding-bottom: 4vh;
+    }
+
+    .name {
+      font-family: 'Great Vibes', cursive;
+      font-size: clamp(3.2rem, 11vw, 7rem);
+      color: #fff0f5;
+      text-shadow:
+        0 0 40px rgba(255,100,160,0.9),
+        0 0 80px rgba(255,60,120,0.5),
+        0 0 140px rgba(200,20,80,0.3);
+      letter-spacing: 0.02em;
+      opacity: 0;
+      transform: translateY(12px);
+      animation: fadeUp 2.2s ease-out 2.8s forwards;
+    }
+
+    .sorry {
+      font-family: 'Cormorant Garamond', serif;
+      font-weight: 300;
+      font-size: clamp(1rem, 3.5vw, 1.9rem);
+      color: rgba(255,210,225,0.88);
+      letter-spacing: 0.25em;
+      text-transform: uppercase;
+      text-shadow:
+        0 0 20px rgba(255,80,130,0.6),
+        0 0 50px rgba(200,20,80,0.3);
+      margin-top: clamp(0.4rem, 1.5vh, 1.2rem);
+      opacity: 0;
+      transform: translateY(10px);
+      animation: fadeUp 2.2s ease-out 3.6s forwards;
+    }
+
+    @keyframes fadeUp {
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* subtle hint */
+    .hint {
+      position: fixed;
+      bottom: clamp(16px, 4vh, 36px);
+      left: 50%;
+      transform: translateX(-50%);
+      font-family: 'Cormorant Garamond', serif;
+      font-size: clamp(0.65rem, 2vw, 0.85rem);
+      letter-spacing: 0.2em;
+      color: rgba(255,160,200,0.35);
+      pointer-events: none;
+      z-index: 10;
+      opacity: 0;
+      animation: fadeUp 1.5s ease-out 5s forwards;
+      white-space: nowrap;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .name, .sorry { animation: none; opacity: 1; transform: none; }
+    }
+  </style>
+</head>
+<body>
+
+<canvas id="main"></canvas>
+<canvas id="bloom"></canvas>
+
+<div id="text-overlay">
+  <span class="name">Meghna,</span>
+  <span class="sorry">I am so sorry for everything.</span>
+</div>
+
+<p class="hint">touch &amp; drag to scatter &middot; release to return</p>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ── Canvases ── */
+  const main  = document.getElementById('main');
+  const bloom = document.getElementById('bloom');
+  const ctx   = main.getContext('2d');
+  const bCtx  = bloom.getContext('2d');
+
+  /* ── Config ── */
+  const isMobile = window.innerWidth < 768;
+  const PARTICLE_COUNT = isMobile ? 1800 : 4200;
+  const MOUSE_RADIUS   = isMobile ? 90  : 130;
+  const SCATTER_FORCE  = isMobile ? 6   : 8;
+  const RETURN_SPEED   = 0.042;
+  const DAMPING        = 0.82;
+  const BEAT_INTERVAL  = 900;   // ms
+  const BEAT_SCALE     = 0.06;  // extra scale pulse
+  const SWIRL_DURATION = 2600;  // ms before converging
+
+  /* ── Palette (pink / red / gold gradient across the heart) ── */
+  const COLORS = [
+    [255, 60,  110],  // hot pink
+    [255, 20,  75],   // deep red-pink
+    [220, 20,  60],   // crimson
+    [255, 100, 140],  // soft rose
+    [255, 180, 100],  // warm gold
+    [255, 140, 60],   // amber
+    [255, 80,  150],  // neon rose
+  ];
+
+  /* ── State ── */
+  let W, H, cx, cy, scale;
+  const mouse = { x: -9999, y: -9999, down: false };
+  let beatPhase = 0;
+  let startTime = null;
+  const particles = [];
+
+  /* ── Resize ── */
+  function resize() {
+    W = main.width  = bloom.width  = window.innerWidth;
+    H = main.height = bloom.height = window.innerHeight;
+    cx = W / 2;
+    cy = H / 2;
+    // heart scale — fits nicely in any viewport
+    scale = Math.min(W, H) * 0.22;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  /* ── Heart parametric equation ── */
+  // returns {x,y} normalised so heart fits in [-1,1]
+  function heartPoint(t) {
+    const x =  16 * Math.pow(Math.sin(t), 3);
+    const y = -(13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t));
+    return { x: x / 17, y: y / 17 };
+  }
+
+  /* ── Depth / z ── */
+  function zToAlpha(z) { return 0.45 + 0.55 * ((z + 1) / 2); }
+  function zToSize(z, base) { return base * (0.5 + 0.85 * ((z + 1) / 2)); }
+
+  /* ── Particle class ── */
+  class Particle {
+    constructor(i) {
+      this.reset(i, true);
+    }
+
+    reset(i, init) {
+      // target position on heart
+      const t = (i / PARTICLE_COUNT) * Math.PI * 2;
+      const hp = heartPoint(t);
+      this.tx = cx + hp.x * scale;
+      this.ty = cy + hp.y * scale;
+      this.tz = Math.sin(t * 2.7 + i * 0.001) * 0.9; // pseudo-3D depth
+
+      // pick color by angle → creates gradient look
+      const ci = Math.floor(((t / (Math.PI*2)) + 0.5) * COLORS.length) % COLORS.length;
+      const ci2 = (ci + 1) % COLORS.length;
+      const mix = (t / (Math.PI*2) * COLORS.length) % 1;
+      this.r = COLORS[ci][0] * (1-mix) + COLORS[ci2][0] * mix | 0;
+      this.g = COLORS[ci][1] * (1-mix) + COLORS[ci2][1] * mix | 0;
+      this.b = COLORS[ci][2] * (1-mix) + COLORS[ci2][2] * mix | 0;
+      this.baseSize = zToSize(this.tz, isMobile ? 1.4 : 1.8);
+
+      if (init) {
+        // start scattered in 3-D swirl cloud
+        const angle = Math.random() * Math.PI * 2;
+        const dist  = Math.random() * Math.min(W, H) * 0.55 + 40;
+        this.x = cx + Math.cos(angle) * dist;
+        this.y = cy + Math.sin(angle) * dist;
+        this.vx = (Math.random() - 0.5) * 3;
+        this.vy = (Math.random() - 0.5) * 3;
+      }
+    }
+
+    update(now, beat) {
+      if (!startTime) startTime = now;
+      const elapsed = now - startTime;
+      const converging = elapsed > SWIRL_DURATION;
+
+      // beat pulse on target
+      const bScale = converging ? 1 + Math.sin(beat) * BEAT_SCALE : 1;
+      const ttx = cx + (this.tx - cx) * bScale;
+      const tty = cy + (this.ty - cy) * bScale;
+
+      // mouse repulsion
+      const dx = this.x - mouse.x;
+      const dy = this.y - mouse.y;
+      const dist2 = dx*dx + dy*dy;
+      const mr2 = MOUSE_RADIUS * MOUSE_RADIUS;
+
+      if (dist2 < mr2 && mouse.down) {
+        const dist = Math.sqrt(dist2) || 1;
+        const force = (MOUSE_RADIUS - dist) / MOUSE_RADIUS * SCATTER_FORCE;
+        this.vx += (dx / dist) * force;
+        this.vy += (dy / dist) * force;
+      }
+
+      if (converging) {
+        // spring toward target
+        this.vx += (ttx - this.x) * RETURN_SPEED;
+        this.vy += (tty - this.y) * RETURN_SPEED;
+      } else {
+        // gentle swirl inward
+        const angle = Math.atan2(this.y - cy, this.x - cx);
+        const r     = Math.sqrt((this.x-cx)**2 + (this.y-cy)**2);
+        const pull  = Math.max(0, (elapsed / SWIRL_DURATION)) * 0.018;
+        this.vx += Math.cos(angle + Math.PI/2) * 0.4 - (this.x - ttx) * pull;
+        this.vy += Math.sin(angle + Math.PI/2) * 0.4 - (this.y - tty) * pull;
+      }
+
+      this.vx *= DAMPING;
+      this.vy *= DAMPING;
+      this.x  += this.vx;
+      this.y  += this.vy;
+    }
+
+    draw(c, alpha) {
+      const size = this.baseSize;
+      const a    = Math.min(1, alpha * zToAlpha(this.tz));
+      c.globalAlpha = a;
+      // outer soft glow
+      const grad = c.createRadialGradient(this.x, this.y, 0, this.x, this.y, size * 3.5);
+      grad.addColorStop(0,   `rgba(${this.r},${this.g},${this.b},1)`);
+      grad.addColorStop(0.35,`rgba(${this.r},${this.g},${this.b},0.55)`);
+      grad.addColorStop(1,   `rgba(${this.r},${this.g},${this.b},0)`);
+      c.fillStyle = grad;
+      c.beginPath();
+      c.arc(this.x, this.y, size * 3.5, 0, Math.PI*2);
+      c.fill();
+    }
+  }
+
+  /* ── Init particles ── */
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    particles.push(new Particle(i));
+  }
+
+  /* ── Beat clock ── */
+  let lastBeat = 0;
+  let beatDir  = 1;
+
+  /* ── Draw background ── */
+  function drawBG() {
+    ctx.globalAlpha = 1;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W,H)*0.75);
+    g.addColorStop(0,   '#1a0015');
+    g.addColorStop(0.5, '#0d000d');
+    g.addColorStop(1,   '#040008');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  /* ── Render loop ── */
+  function render(now) {
+    requestAnimationFrame(render);
+
+    // Beat sine wave
+    const timeSinceBeat = now - lastBeat;
+    if (timeSinceBeat > BEAT_INTERVAL) {
+      lastBeat = now;
+    }
+    beatPhase = Math.sin((timeSinceBeat / BEAT_INTERVAL) * Math.PI * 2) * Math.PI;
+
+    // Main canvas
+    drawBG();
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (const p of particles) {
+      p.update(now, beatPhase);
+      p.draw(ctx, 1);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    // Bloom canvas copy
+    bCtx.clearRect(0, 0, W, H);
+    bCtx.drawImage(main, 0, 0);
+  }
+
+  requestAnimationFrame(render);
+
+  /* ── Input helpers ── */
+  function setMouse(x, y, down) {
+    mouse.x    = x;
+    mouse.y    = y;
+    mouse.down = down;
+  }
+
+  // Mouse
+  main.addEventListener('mousedown', e => setMouse(e.clientX, e.clientY, true));
+  main.addEventListener('mousemove', e => { if (mouse.down) setMouse(e.clientX, e.clientY, true); });
+  window.addEventListener('mouseup', () => { mouse.down = false; });
+
+  // Touch
+  function touchPos(e) {
+    const t = e.touches[0] || e.changedTouches[0];
+    return { x: t.clientX, y: t.clientY };
+  }
+  main.addEventListener('touchstart', e => {
+    e.preventDefault();
+    const p = touchPos(e);
+    setMouse(p.x, p.y, true);
+  }, { passive: false });
+  main.addEventListener('touchmove', e => {
+    e.preventDefault();
+    const p = touchPos(e);
+    setMouse(p.x, p.y, true);
+  }, { passive: false });
+  main.addEventListener('touchend', e => {
+    e.preventDefault();
+    mouse.down = false;
+  }, { passive: false });
+
+  // Hover (no click needed) still scatters on hover
+  main.addEventListener('mousemove', e => {
+    if (!mouse.down) {
+      mouse.x = e.clientX;
+      mouse.y = e.clientY;
+      // light hover scatter
+      mouse.down = true;
+      setTimeout(() => { mouse.down = false; }, 80);
+    }
+  });
+
+})();
+</script>
+</body>
+</html>
